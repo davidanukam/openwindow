@@ -705,9 +705,9 @@ mod tests {
     #[test]
     fn the_built_in_guide_stops_before_the_notes_for_code_changes() {
         let guide = super::guide();
-        assert!(guide.starts_with("# Working with OpenBoard tasks"));
+        assert!(guide.starts_with("# Working with OpenWindow tasks"));
         assert!(guide.contains("## Where the data is"));
-        assert!(!guide.contains("Working on OpenBoard's code"));
+        assert!(!guide.contains("Working on OpenWindow"));
         assert!(!guide.contains("<!--"));
     }
 

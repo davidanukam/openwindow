@@ -4,7 +4,6 @@
 **/*.rs.bk
 
 /openboard-videos/
-/samples/
 
 .cursor/
 .claude/

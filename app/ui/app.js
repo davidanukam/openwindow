@@ -167,17 +167,10 @@ function hexToRgb(hex) {
   return [0, 2, 4].map((index) => parseInt(value.slice(index, index + 2), 16));
 }
 
-function mixHex(from, to, amount) {
-  const start = hexToRgb(from);
-  const end = hexToRgb(to);
-  const mixed = start.map((channel, index) => Math.round(channel + (end[index] - channel) * amount));
-  return `rgb(${mixed.join(",")})`;
-}
-
 function applyTheme() {
   const appearance = state.settings.appearance;
-  const current = project();
-  const mode = current?.theme_mode || "auto";
+  const look = themeLook();
+  const mode = look.mode || "auto";
   let dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
   if (mode === "dark") dark = true;
   else if (mode === "light") dark = false;
@@ -185,12 +178,9 @@ function applyTheme() {
   else if (appearance === "light") dark = false;
   const root = document.documentElement;
   root.dataset.theme = dark ? "dark" : "light";
-  const theme = current?.theme_colors?.[0];
-  root.style.setProperty("--accent", theme || accentColor(state.settings.accent));
-  const neutral = dark ? "#191919" : "#f7f7f5";
-  const strength = Math.max(0, Math.min(100, Number(current?.theme_intensity ?? 50))) / 100;
-  root.style.setProperty("--chrome", theme ? mixHex(neutral, theme, strength * 0.55) : neutral);
-  root.style.setProperty("--grain", String(Math.max(0, Math.min(100, Number(current?.theme_grain || 0))) / 100));
+  root.style.setProperty("--accent", look.colors[0] || accentColor(state.settings.accent));
+  root.style.setProperty("--chrome", themeBackground(look.colors, look.intensity, dark));
+  root.style.setProperty("--grain", String(Math.max(0, Math.min(100, look.grain)) / 100));
   document.body.classList.toggle("compact", state.settings.density === "compact");
   document.body.classList.toggle("no-detail-motion", state.settings.detail_motion === false);
 }
@@ -387,7 +377,6 @@ function render() {
     syncOpenCard();
     return;
   }
-  document.querySelectorAll("body > .theme-panel").forEach((node) => node.remove());
   const open = Boolean(state.selected) && state.page === "board";
   const opening = open && state.detailFor !== state.selected && state.settings.detail_motion !== false;
   state.detailFor = open ? state.selected : null;
@@ -398,7 +387,7 @@ function render() {
   document.body.classList.toggle("no-detail-motion", state.settings.detail_motion === false);
   $("sidebar").innerHTML = sidebarHtml();
   $("main").innerHTML = mainHtml();
-  if (state.themeOpen) document.body.insertAdjacentHTML("beforeend", themePanel());
+  syncThemePanel();
   const detail = $("detail");
   detail.hidden = !open;
   detail.innerHTML = open ? detailHtml() : "";
@@ -1017,32 +1006,377 @@ function projectDialog() {
   return `<div class="scrim centered" data-action="close-overlay"><form class="dialog" data-form="project" data-stop="1"><h2>New workspace</h2><input class="field" name="name" value="${esc(dialog.name || "")}" placeholder="Workspace name" required autofocus><div class="icon-section"><div class="icon-section-title">Icon</div><div class="icon-grid">${iconGrid(chosen)}</div></div><div class="dialog-actions"><button type="button" class="ghost" data-action="close-overlay">Cancel</button><button class="primary">Create</button></div></form></div>`;
 }
 
-const THEME_SWATCHES = ["#FF5A5F", "#FF9F0A", "#FFD60A", "#34C759", "#30D158", "#64D2FF", "#0A84FF", "#0075DE", "#5856D6", "#BF5AF2", "#FF375F", "#8E8E93"];
+const THEME_PRESETS = [
+  ["#E5484D", "#F76B15", "#FFC53D", "#46A758", "#12A594", "#0090FF", "#3E63DD", "#8E4EC6", "#D6409F"],
+  ["#F4C2C2", "#F8D5B5", "#F6E7A8", "#C8E6C0", "#B8E3DC", "#BBD8F2", "#C9C8F2", "#DCC6EE", "#F1C4DD"],
+  ["#FFFFFF", "#E4E4E4", "#C4C4C4", "#9C9C9C", "#747474", "#4E4E4E", "#2C2C2C", "#000000"],
+];
+
+function hsbRgb({ h, s, b }) {
+  const i = Math.floor(h * 6);
+  const f = h * 6 - i;
+  const p = b * (1 - s);
+  const q = b * (1 - f * s);
+  const t = b * (1 - (1 - f) * s);
+  return [[b, t, p], [q, b, p], [p, b, t], [p, q, b], [t, p, b], [b, p, q]][((i % 6) + 6) % 6].map((v) => Math.round(v * 255));
+}
+
+function hsbCss(color, alpha = 1) {
+  return `rgba(${hsbRgb(color).join(", ")}, ${alpha})`;
+}
+
+function hsbOf(hex) {
+  const [r, g, b] = hexToRgb(hex).map((channel) => channel / 255);
+  const max = Math.max(r, g, b);
+  const d = max - Math.min(r, g, b);
+  let h = 0;
+  if (d) h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return { h: ((h / 6) + 1) % 1, s: max ? d / max : 0, b: max };
+}
+
+function colorHex(color) {
+  return `#${hsbRgb(color).map((channel) => channel.toString(16).padStart(2, "0")).join("")}`.toUpperCase();
+}
+
+function themeLook() {
+  const current = project();
+  const editor = state.themeOpen && state.themeEditor && state.themeEditor.projectId === current?.id ? state.themeEditor : null;
+  if (editor?.colorsDirty) {
+    return {
+      colors: editor.handles.map(colorHex),
+      mode: editor.mode,
+      intensity: Math.round(editor.intensity * 100),
+      grain: Math.round(editor.grain * 100),
+    };
+  }
+  return {
+    colors: current?.theme_colors || [],
+    mode: editor?.mode || current?.theme_mode || "auto",
+    intensity: current?.theme_intensity ?? 50,
+    grain: current?.theme_grain || 0,
+  };
+}
+
+function themeBackground(colors, intensity, dark) {
+  const amount = Math.max(0, Math.min(100, Number(intensity))) / 100;
+  const neutral = dark ? "#191919" : "#f7f7f5";
+  if (!colors.length) return neutral;
+  const paint = (colors.length === 1 ? [colors[0], colors[0]] : colors).map((hex) => {
+    const [r, g, b] = hexToRgb(hex);
+    const alpha = (0.25 + 0.55 * amount) * (dark ? 0.8 : 1);
+    return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`;
+  }).join(", ");
+  const veil = dark ? `rgba(33, 33, 36, ${(0.92 * amount).toFixed(3)})` : `rgba(246, 246, 246, ${(0.92 * amount).toFixed(3)})`;
+  const floor = dark ? "#1b1a20" : "#d9d7e0";
+  return `linear-gradient(155deg, ${paint}), linear-gradient(${veil}, ${veil}), ${floor}`;
+}
+
+function editorFromProject(current) {
+  const colors = (current.theme_colors || []).filter((hex) => /^#[0-9A-Fa-f]{6}$/.test(hex));
+  return {
+    projectId: current.id,
+    handles: colors.length ? colors.map(hsbOf) : [{ h: 0.58, s: 0.72, b: 0.87 }],
+    selected: 0,
+    mode: current.theme_mode || "auto",
+    intensity: Math.max(0, Math.min(100, Number(current.theme_intensity ?? 50))) / 100,
+    grain: Math.max(0, Math.min(100, Number(current.theme_grain || 0))) / 100,
+    page: 0,
+    colorsDirty: false,
+    dirty: false,
+  };
+}
+
+let themeSaveTimer = 0;
+let themePaint = null;
+
+function themePatch(editor) {
+  const patch = { theme_mode: editor.mode };
+  if (editor.colorsDirty) {
+    patch.theme_colors = editor.handles.map(colorHex);
+    patch.theme_intensity = Math.round(editor.intensity * 100);
+    patch.theme_grain = Math.round(editor.grain * 100);
+  }
+  return patch;
+}
+
+function themeProject(editor) {
+  return state.snap?.projects.find((item) => item.id === editor?.projectId);
+}
+
+function scheduleThemeSave() {
+  const editor = state.themeEditor;
+  const current = themeProject(editor);
+  if (!editor || !current) return;
+  Object.assign(current, themePatch(editor));
+  applyTheme();
+  clearTimeout(themeSaveTimer);
+  themeSaveTimer = setTimeout(() => flushThemeSave(), 180);
+}
+
+let themeSaveChain = Promise.resolve();
+
+function flushThemeSave() {
+  clearTimeout(themeSaveTimer);
+  const editor = state.themeEditor;
+  const current = themeProject(editor);
+  if (!editor?.dirty || !current) return;
+  const saved = { ...current, ...themePatch(editor) };
+  editor.dirty = false;
+  themeSaveChain = themeSaveChain
+    .then(() => call("update_project", { project: saved }))
+    .catch((error) => toast(String(error)));
+}
 
 function themePanel() {
-  if (!state.themeOpen || !project()) return "";
   const current = project();
-  const mode = current.theme_mode || "auto";
-  const color = current.theme_colors?.[0] || "#0075DE";
-  const modes = [["auto", "System", "overview"], ["light", "Light", "sun"], ["dark", "Dark", "moon"]];
-  const modeButtons = modes.map(([value, label, mark]) =>
-    `<button type="button" class="theme-mode${mode === value ? " active" : ""}" data-action="theme-mode" data-value="${value}" title="${label}">${icon(mark)}</button>`
+  if (!current) return "";
+  const modes = [
+    ["auto", "Follow the system", '<path fill="currentColor" d="M11 3c.4 3.6 2.4 5.6 6 6-3.6.4-5.6 2.4-6 6-.4-3.6-2.4-5.6-6-6 3.6-.4 5.6-2.4 6-6Zm7 9c.2 1.8 1.2 2.8 3 3-1.8.2-2.8 1.2-3 3-.2-1.8-1.2-2.8-3-3 1.8-.2 2.8-1.2 3-3Z"/>'],
+    ["light", "Light", '<g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></g>'],
+    ["dark", "Dark", '<path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>'],
+  ];
+  const buttons = modes.map(([value, label, mark]) =>
+    `<button type="button" data-mode="${value}" aria-label="${label}"><svg viewBox="0 0 24 24">${mark}</svg></button>`
   ).join("");
-  const swatches = THEME_SWATCHES.map((swatch) =>
-    `<button type="button" class="theme-swatch${swatch.toLowerCase() === String(color).toLowerCase() ? " active" : ""}" data-action="theme-color" data-color="${swatch}" style="background:${swatch}" title="${swatch}"></button>`
-  ).join("");
-  const first = state.snap.projects[0]?.id === current.id;
-  const icons = first
-    ? `<p class="muted theme-note">This workspace uses the Home icon.</p>`
-    : `<input class="field icon-search" placeholder="Search icons"><div class="icon-grid">${iconGrid(current.icon || "folder")}</div>`;
-  return `<div class="theme-panel" data-stop="1">
-    <div class="theme-modes">${modeButtons}</div>
-    <div class="theme-field" style="--spot:${esc(color)}"><i></i></div>
-    <div class="theme-swatches">${swatches}</div>
-    <label class="theme-slider"><span>Intensity</span><input type="range" min="0" max="100" data-theme="theme_intensity" value="${Number(current.theme_intensity ?? 50)}"></label>
-    <label class="theme-slider"><span>Grain</span><input type="range" min="0" max="100" data-theme="theme_grain" value="${Number(current.theme_grain || 0)}"></label>
-    ${icons}
+  return `<div class="theme-panel" data-stop="1" data-project="${esc(current.id)}">
+    <div class="ed-pad">
+      <div class="ed-modes" role="radiogroup" aria-label="Sidebar look">${buttons}</div>
+      <div class="ed-field"><canvas></canvas></div>
+      <div class="ed-count">
+        <button type="button" class="ed-remove" aria-label="Remove the selected color">−</button>
+        <button type="button" class="ed-add" aria-label="Add a color">+</button>
+      </div>
+    </div>
+    <div class="ed-presets">
+      <button type="button" class="ed-prev" aria-label="Previous colors">‹</button>
+      <div class="ed-swatches"></div>
+      <button type="button" class="ed-next" aria-label="Next colors">›</button>
+    </div>
+    <div class="ed-bottom">
+      <div class="ed-wave" role="slider" aria-label="Intensity" tabindex="0" aria-valuemin="0" aria-valuemax="100"><svg viewBox="0 0 160 24" preserveAspectRatio="none"><path d="M4 12 Q 11 2 18 12 T 32 12 T 46 12 T 60 12 T 74 12 T 88 12 T 102 12 T 116 12 T 130 12 T 144 12 T 156 12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg><i></i></div>
+      <div class="ed-dial" role="slider" aria-label="Grain" tabindex="0" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+    </div>
   </div>`;
+}
+
+function syncThemePanel() {
+  const panel = document.querySelector("body > .theme-panel");
+  if (!state.themeOpen || !project()) {
+    if (state.themeEditor?.dirty) flushThemeSave();
+    panel?.remove();
+    themePaint = null;
+    if (!state.themeOpen) state.themeEditor = null;
+    return;
+  }
+  if (panel && panel.dataset.project === state.projectId && themePaint) return;
+  if (state.themeEditor?.dirty) flushThemeSave();
+  panel?.remove();
+  state.themeEditor = editorFromProject(project());
+  document.body.insertAdjacentHTML("beforeend", themePanel());
+  mountThemeEditor(document.querySelector("body > .theme-panel"));
+}
+
+function mountThemeEditor(panel) {
+  const editor = state.themeEditor;
+  const field = panel.querySelector(".ed-field");
+  const canvas = panel.querySelector("canvas");
+  const wave = panel.querySelector(".ed-wave");
+  const thumb = wave.querySelector("i");
+  const dial = panel.querySelector(".ed-dial");
+  const addButton = panel.querySelector(".ed-add");
+  const removeButton = panel.querySelector(".ed-remove");
+  const swatches = panel.querySelector(".ed-swatches");
+  const modeButtons = [...panel.querySelectorAll("[data-mode]")];
+  const handleEls = [];
+  const size = () => ({ w: field.clientWidth, h: field.clientHeight });
+  const radiusOf = (box) => Math.min(box.w, box.h) / 2 - 18;
+  const hsbAt = (x, y, box) => {
+    const dx = x - box.w / 2;
+    const dy = y - box.h / 2;
+    let h = Math.atan2(dy, dx) / (2 * Math.PI);
+    if (h < 0) h += 1;
+    return { h, s: Math.min(1, Math.hypot(dx, dy) / radiusOf(box)), b: 0.9 };
+  };
+  const pointOf = (color, box) => {
+    const angle = color.h * 2 * Math.PI;
+    const radius = color.s * radiusOf(box);
+    return { x: box.w / 2 + Math.cos(angle) * radius, y: box.h / 2 + Math.sin(angle) * radius };
+  };
+  const local = (event, el) => {
+    const rect = el.getBoundingClientRect();
+    const scale = el.clientWidth / rect.width;
+    return { x: (event.clientX - rect.left) * scale, y: (event.clientY - rect.top) * scale };
+  };
+  function drawDots() {
+    const box = size();
+    const scale = devicePixelRatio || 1;
+    canvas.width = box.w * scale;
+    canvas.height = box.h * scale;
+    const ctx = canvas.getContext("2d");
+    ctx.scale(scale, scale);
+    for (let y = 5.5; y < box.h; y += 11) {
+      for (let x = 5.5; x < box.w; x += 11) {
+        ctx.fillStyle = hsbCss(hsbAt(x, y, box), 0.6);
+        ctx.beginPath();
+        ctx.arc(x, y, 1.15, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+  function paint() {
+    const box = size();
+    while (handleEls.length < editor.handles.length) {
+      const el = document.createElement("i");
+      el.className = "ed-handle";
+      field.append(el);
+      handleEls.push(el);
+    }
+    while (handleEls.length > editor.handles.length) handleEls.pop().remove();
+    editor.handles.forEach((color, index) => {
+      const el = handleEls[index];
+      const at = pointOf(color, box);
+      const diameter = index === 0 ? 40 : 28;
+      Object.assign(el.style, { left: `${at.x}px`, top: `${at.y}px`, width: `${diameter}px`, height: `${diameter}px`, background: hsbCss(color) });
+      el.toggleAttribute("data-selected", index === editor.selected);
+    });
+    addButton.disabled = editor.handles.length >= 3;
+    removeButton.disabled = editor.handles.length <= 1;
+    thumb.style.left = `${8 + editor.intensity * (wave.clientWidth - 16)}px`;
+    wave.setAttribute("aria-valuenow", String(Math.round(editor.intensity * 100)));
+    dial.style.setProperty("--turn", `${editor.grain * 300 - 150}deg`);
+    dial.setAttribute("aria-valuenow", String(Math.round(editor.grain * 100)));
+    modeButtons.forEach((button) => button.setAttribute("aria-checked", String(button.dataset.mode === editor.mode)));
+  }
+  function paintSwatches() {
+    swatches.replaceChildren(...THEME_PRESETS[editor.page].map((hex) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.style.background = hex;
+      button.setAttribute("aria-label", `Use ${hex}`);
+      button.addEventListener("click", () => {
+        const color = hsbOf(hex);
+        const current = editor.handles[editor.selected];
+        editor.handles[editor.selected] = { h: color.s < 0.05 ? current.h : color.h, s: color.s, b: Math.max(0.12, color.b) };
+        touchTheme(true);
+      });
+      return button;
+    }));
+  }
+  function dragOn(el, onMove, onStart) {
+    el.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      el.setPointerCapture(event.pointerId);
+      onStart?.(event);
+      onMove(event);
+      const move = (ev) => onMove(ev);
+      const up = () => {
+        el.removeEventListener("pointermove", move);
+        el.removeEventListener("pointerup", up);
+        el.removeEventListener("pointercancel", up);
+      };
+      el.addEventListener("pointermove", move);
+      el.addEventListener("pointerup", up);
+      el.addEventListener("pointercancel", up);
+    });
+  }
+  let dragging = 0;
+  dragOn(field, (event) => {
+    const box = size();
+    const point = local(event, field);
+    const next = hsbAt(point.x, point.y, box);
+    if (dragging === 0) {
+      const first = editor.handles[0];
+      const dh = next.h - first.h;
+      const ds = next.s - first.s;
+      editor.handles = editor.handles.map((color, index) => index === 0
+        ? { ...next, b: color.b }
+        : { h: (color.h + dh + 1) % 1, s: Math.min(1, Math.max(0, color.s + ds)), b: color.b });
+    } else {
+      editor.handles[dragging] = { ...next, b: editor.handles[dragging].b };
+    }
+    touchTheme(true);
+  }, (event) => {
+    const box = size();
+    const point = local(event, field);
+    let best = -1;
+    let bestDistance = 26;
+    editor.handles.forEach((color, index) => {
+      const at = pointOf(color, box);
+      const distance = Math.hypot(at.x - point.x, at.y - point.y);
+      if (distance < bestDistance) {
+        best = index;
+        bestDistance = distance;
+      }
+    });
+    dragging = best >= 0 ? best : editor.selected;
+    editor.selected = dragging;
+  });
+  const setIntensity = (value) => {
+    editor.intensity = Math.min(1, Math.max(0, value));
+    touchTheme(true);
+  };
+  dragOn(wave, (event) => setIntensity((local(event, wave).x - 8) / (wave.clientWidth - 16)));
+  wave.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowRight" || event.key === "ArrowUp") { setIntensity(editor.intensity + 0.05); event.preventDefault(); }
+    if (event.key === "ArrowLeft" || event.key === "ArrowDown") { setIntensity(editor.intensity - 0.05); event.preventDefault(); }
+  });
+  const setGrain = (value) => {
+    editor.grain = Math.min(1, Math.max(0, value));
+    touchTheme(true);
+  };
+  dragOn(dial, (event) => {
+    const point = local(event, dial);
+    const radius = dial.clientWidth / 2;
+    let degrees = Math.atan2(point.x - radius, -(point.y - radius)) * 180 / Math.PI;
+    degrees = Math.max(-150, Math.min(150, degrees));
+    setGrain((degrees + 150) / 300);
+  });
+  dial.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowRight" || event.key === "ArrowUp") { setGrain(editor.grain + 0.05); event.preventDefault(); }
+    if (event.key === "ArrowLeft" || event.key === "ArrowDown") { setGrain(editor.grain - 0.05); event.preventDefault(); }
+  });
+  addButton.addEventListener("click", () => {
+    if (editor.handles.length >= 3) return;
+    const last = editor.handles[editor.handles.length - 1];
+    editor.handles.push({ h: (last.h + 0.18) % 1, s: Math.max(0.35, last.s), b: last.b });
+    editor.selected = editor.handles.length - 1;
+    touchTheme(true);
+  });
+  removeButton.addEventListener("click", () => {
+    if (editor.handles.length <= 1) return;
+    editor.handles.splice(editor.selected === 0 ? editor.handles.length - 1 : editor.selected, 1);
+    editor.selected = Math.min(editor.selected, editor.handles.length - 1);
+    touchTheme(true);
+  });
+  modeButtons.forEach((button) => {
+    button.setAttribute("role", "radio");
+    button.addEventListener("click", () => {
+      editor.mode = button.dataset.mode;
+      editor.dirty = true;
+      paint();
+      scheduleThemeSave();
+    });
+  });
+  panel.querySelector(".ed-prev").addEventListener("click", () => {
+    editor.page = (editor.page + THEME_PRESETS.length - 1) % THEME_PRESETS.length;
+    paintSwatches();
+  });
+  panel.querySelector(".ed-next").addEventListener("click", () => {
+    editor.page = (editor.page + 1) % THEME_PRESETS.length;
+    paintSwatches();
+  });
+  function touchTheme(colors) {
+    if (colors) editor.colorsDirty = true;
+    editor.dirty = true;
+    paint();
+    scheduleThemeSave();
+  }
+  themePaint = () => { drawDots(); paint(); };
+  drawDots();
+  paintSwatches();
+  paint();
+  requestAnimationFrame(() => themePaint?.());
 }
 
 function menuRows(options) {
@@ -1317,6 +1651,7 @@ document.addEventListener("click", async (event) => {
     localStorage.setItem("openwindow.page", state.page);
     render();
   } else if (action === "project") {
+    if (state.themeEditor?.dirty) flushThemeSave();
     state.projectId = button.dataset.id;
     localStorage.setItem("openwindow.project", state.projectId);
     state.selected = null;
@@ -1355,10 +1690,6 @@ document.addEventListener("click", async (event) => {
     state.themeOpen = !state.themeOpen;
     state.openMenu = "";
     render();
-  } else if (action === "theme-mode") {
-    await saveProject({ theme_mode: button.dataset.value });
-  } else if (action === "theme-color") {
-    await saveProject({ theme_colors: [button.dataset.color] });
   } else if (action === "pick-icon") {
     if (state.dialog?.kind === "project") {
       state.dialog.icon = button.dataset.icon;
@@ -2050,6 +2381,7 @@ function shiftWorkspace(direction) {
     sidebar.classList.add(direction > 0 ? "swipe-next" : "swipe-prev");
     sidebar.addEventListener("animationend", () => sidebar.classList.remove("swipe-next", "swipe-prev"), { once: true });
   }
+  if (state.themeEditor?.dirty) flushThemeSave();
   const index = Math.max(0, projects.findIndex((item) => item.id === state.projectId));
   const next = projects[(index + direction + projects.length) % projects.length];
   state.projectId = next.id;
@@ -2104,6 +2436,7 @@ applyTheme();
 load().catch((error) => toast(String(error)));
 setInterval(watch, 1000);
 window.addEventListener("resize", () => {
+  if (themePaint) themePaint();
   if (state.openMenu) placeMenu();
   if (state.calendar) placeCalendar();
 });

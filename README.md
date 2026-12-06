@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="site/shared/icons/columns-light.png" alt="" width="96" height="96">
+  <img src="site/shared/icons/logo.png" alt="" width="96" height="96">
 </p>
 
 <h1 align="center">OpenWindow</h1>

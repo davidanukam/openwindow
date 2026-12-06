@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "openboard": {
-      "command": "openboard",
-      "args": ["mcp"]
-    }
-  }
-}

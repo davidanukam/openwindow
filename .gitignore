@@ -5,3 +5,6 @@
 
 /openboard-videos/
 /samples/
+
+.cursor/
+.claude/

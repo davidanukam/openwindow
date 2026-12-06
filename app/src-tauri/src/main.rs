@@ -442,29 +442,36 @@ fn attach_console() {
             template: *mut core::ffi::c_void,
         ) -> *mut core::ffi::c_void;
     }
+    const STD_INPUT_HANDLE: u32 = 0xFFFFFFF6;
     const STD_OUTPUT_HANDLE: u32 = 0xFFFFFFF5;
     const STD_ERROR_HANDLE: u32 = 0xFFFFFFF4;
+    const GENERIC_READ: u32 = 0x8000_0000;
     const GENERIC_WRITE: u32 = 0x4000_0000;
     const FILE_SHARE_READ: u32 = 1;
     const FILE_SHARE_WRITE: u32 = 2;
     const OPEN_EXISTING: u32 = 3;
     const FILE_TYPE_DISK: u32 = 1;
     const FILE_TYPE_PIPE: u32 = 3;
-    unsafe {
-        let invalid = -1isize as *mut core::ffi::c_void;
-        let current = GetStdHandle(STD_OUTPUT_HANDLE);
-        if !current.is_null() && current != invalid {
-            let kind = GetFileType(current) & 0xFFFF;
-            if kind == FILE_TYPE_DISK || kind == FILE_TYPE_PIPE {
-                return;
+
+    unsafe fn redirected(handle_id: u32) -> bool {
+        unsafe {
+            let invalid = -1isize as *mut core::ffi::c_void;
+            let current = GetStdHandle(handle_id);
+            if current.is_null() || current == invalid {
+                return false;
             }
+            let kind = GetFileType(current) & 0xFFFF;
+            kind == FILE_TYPE_DISK || kind == FILE_TYPE_PIPE
         }
-        let _ = AttachConsole(u32::MAX);
-        let conout: Vec<u16> = "CONOUT$\0".encode_utf16().collect();
-        for handle_id in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+    }
+
+    unsafe fn bind(handle_id: u32, device: &str, access: u32) {
+        unsafe {
+            let invalid = -1isize as *mut core::ffi::c_void;
+            let name: Vec<u16> = device.encode_utf16().chain(std::iter::once(0)).collect();
             let file = CreateFileW(
-                conout.as_ptr(),
-                GENERIC_WRITE,
+                name.as_ptr(),
+                access,
                 FILE_SHARE_READ | FILE_SHARE_WRITE,
                 core::ptr::null_mut(),
                 OPEN_EXISTING,
@@ -474,6 +481,24 @@ fn attach_console() {
             if file != invalid {
                 let _ = SetStdHandle(handle_id, file);
             }
+        }
+    }
+
+    unsafe {
+        let input_ready = redirected(STD_INPUT_HANDLE);
+        let output_ready = redirected(STD_OUTPUT_HANDLE);
+        // MCP clients pass pipes. A console launch of the GUI program does not, so attach both
+        // directions or `openwindow mcp` exits before it can read a message.
+        if input_ready && output_ready {
+            return;
+        }
+        let _ = AttachConsole(u32::MAX);
+        if !input_ready {
+            bind(STD_INPUT_HANDLE, "CONIN$", GENERIC_READ);
+        }
+        if !output_ready {
+            bind(STD_OUTPUT_HANDLE, "CONOUT$", GENERIC_WRITE);
+            bind(STD_ERROR_HANDLE, "CONOUT$", GENERIC_WRITE);
         }
     }
 }

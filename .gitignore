@@ -2,3 +2,6 @@
 /dist/
 /app/src-tauri/gen/
 **/*.rs.bk
+
+/openboard-videos/
+/samples/

@@ -14,7 +14,7 @@ use crate::model::{Lane, Module, Priority, Project, TaskItem, TaskKind, TaskLabe
 use crate::store::ProjectStore;
 
 const AGENTS_MD: &str = include_str!("../../AGENTS.md");
-/// Where the guide ends in `AGENTS.md`; what follows is for people and agents changing OpenBoard's code.
+/// Where the guide ends in `AGENTS.md`; what follows is for people and agents changing this repository.
 const GUIDE_END: &str = "<!-- The app's built-in guide";
 
 /// The guide for agents, shown by `openboard help` and sent to MCP clients when they connect: the

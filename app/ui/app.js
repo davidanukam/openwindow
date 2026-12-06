@@ -1261,7 +1261,24 @@ document.addEventListener("mousedown", (event) => {
   closeMenuNode();
 });
 
+function dismissDetail() {
+  state.selected = null;
+  state.draft = null;
+  state.dueOn = undefined;
+  state.editingNotes = false;
+  state.calendar = null;
+  state.openMenu = "";
+}
+
+function outsideDetail(event) {
+  return !event.target.closest("#detail, #overlay, .menu-list, .calendar, .theme-panel, [data-action='open-task']");
+}
+
 document.addEventListener("click", async (event) => {
+  if (swallowClick) {
+    swallowClick = false;
+    return;
+  }
   rememberDialog();
   render.force = true;
   const inMenu = event.target.closest(".menu-field, .menu-list");
@@ -1273,9 +1290,12 @@ document.addEventListener("click", async (event) => {
   if (menuWasOpen) state.openMenu = "";
   if (dateWasOpen) state.calendar = null;
   if (themeWasOpen) state.themeOpen = false;
+  const detailWasOpen = Boolean(state.selected);
+  const awayFromDetail = outsideDetail(event);
+  if (detailWasOpen && awayFromDetail) dismissDetail();
   const button = event.target.closest("[data-action]");
   if (!button) {
-    if (menuWasOpen || themeWasOpen) render();
+    if (menuWasOpen || themeWasOpen || (detailWasOpen && awayFromDetail)) render();
     else if (dateWasOpen) paintCalendar();
     else if (event.target.dataset?.action === "close-overlay") closeOverlay();
     return;
@@ -2014,22 +2034,62 @@ function closeOverlay() {
 }
 
 let workspaceSwipe = 0;
-document.addEventListener("wheel", (event) => {
+let sideDrag = null;
+let swallowClick = false;
+
+function shiftWorkspace(direction) {
   if (state.dialog || state.search) return;
-  if (event.target.closest && event.target.closest(".board, .workspace-pill, .side-labels")) return;
-  if (Math.abs(event.deltaX) < 40 || Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return;
   if (Date.now() < workspaceSwipe) return;
   const projects = state.snap?.projects || [];
   if (projects.length < 2) return;
-  workspaceSwipe = Date.now() + 500;
+  workspaceSwipe = Date.now() + 450;
+  const sidebar = $("sidebar");
+  if (sidebar) {
+    sidebar.classList.remove("swipe-next", "swipe-prev");
+    void sidebar.offsetWidth;
+    sidebar.classList.add(direction > 0 ? "swipe-next" : "swipe-prev");
+    sidebar.addEventListener("animationend", () => sidebar.classList.remove("swipe-next", "swipe-prev"), { once: true });
+  }
   const index = Math.max(0, projects.findIndex((item) => item.id === state.projectId));
-  const next = projects[(index + (event.deltaX > 0 ? 1 : -1) + projects.length) % projects.length];
+  const next = projects[(index + direction + projects.length) % projects.length];
   state.projectId = next.id;
   localStorage.setItem("openwindow.project", state.projectId);
   state.selected = null;
   state.editingNotes = false;
   load();
-}, { passive: true });
+}
+
+document.addEventListener("wheel", (event) => {
+  const sidebar = event.target.closest && event.target.closest("#sidebar");
+  if (!sidebar) return;
+  if (event.target.closest(".workspace-pill")) return;
+  if (state.dialog || state.search) return;
+  if (Math.abs(event.deltaX) < 40 || Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return;
+  event.preventDefault();
+  shiftWorkspace(event.deltaX > 0 ? 1 : -1);
+}, { passive: false });
+
+document.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0) return;
+  const sidebar = event.target.closest && event.target.closest("#sidebar");
+  if (!sidebar) return;
+  if (event.target.closest(".workspace-pill, input, textarea")) return;
+  sideDrag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+});
+
+document.addEventListener("pointerup", (event) => {
+  if (!sideDrag || sideDrag.id !== event.pointerId) return;
+  const dx = event.clientX - sideDrag.x;
+  const dy = event.clientY - sideDrag.y;
+  sideDrag = null;
+  if (Math.abs(dx) < 56 || Math.abs(dx) <= Math.abs(dy)) return;
+  swallowClick = true;
+  shiftWorkspace(dx < 0 ? 1 : -1);
+});
+
+document.addEventListener("pointercancel", () => {
+  sideDrag = null;
+});
 
 async function watch() {
   try {

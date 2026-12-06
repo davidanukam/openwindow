@@ -30,7 +30,8 @@ pub fn run(mut args: Vec<String>) -> i32 {
     }
     // The app creates the store; an agent pointed at a missing file is most likely a typo.
     if !std::path::Path::new(&store_path).exists() {
-        return fail(&format!("No OpenBoard data at {store_path}. Open the app once, or pass --store <path>."));
+        let app = if cfg!(windows) { "OpenWindow" } else { "OpenBoard" };
+        return fail(&format!("No {app} data at {store_path}. Open the app once, or pass --store <path>."));
     }
     let store = match ProjectStore::open(store_path) {
         Ok(store) => store,

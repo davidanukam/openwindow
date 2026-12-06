@@ -1,0 +1,27 @@
+[[permission]]
+identifier = "commands"
+description = "Commands the OpenWindow page uses to read and change the board."
+commands.allow = [
+  "snapshot",
+  "data_version",
+  "create_project",
+  "update_project",
+  "pin_item",
+  "unpin_item",
+  "create_task",
+  "store_path",
+  "backup_now",
+  "reveal_data",
+  "save_task",
+  "move_task",
+  "archive_task",
+  "restore_task",
+  "delete_task",
+  "mark_done",
+  "create_label",
+  "update_label",
+  "delete_label",
+  "create_module",
+  "delete_module",
+  "search",
+]

@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "The OpenWindow window can call the board commands.",
+  "windows": ["main"],
+  "permissions": ["core:default", "commands"]
+}

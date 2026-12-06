@@ -90,6 +90,7 @@ const state = {
   editingLabel: "",
   labelDraft: "",
   themeOpen: false,
+  spaceSwipe: null,
   detailFor: null,
   dueOn: undefined,
   escBlurAt: 0,
@@ -168,6 +169,10 @@ function hexToRgb(hex) {
 }
 
 function applyTheme() {
+  if (state.spaceSwipe?.neighborId) {
+    paintSwipeLook();
+    return;
+  }
   const appearance = state.settings.appearance;
   const look = themeLook();
   const mode = look.mode || "auto";
@@ -181,6 +186,9 @@ function applyTheme() {
   root.style.setProperty("--accent", look.colors[0] || accentColor(state.settings.accent));
   root.style.setProperty("--chrome", themeBackground(look.colors, look.intensity, dark));
   root.style.setProperty("--grain", String(Math.max(0, Math.min(100, look.grain)) / 100));
+  document.body.classList.remove("swiping");
+  root.style.removeProperty("--chrome-next");
+  root.style.removeProperty("--swipe");
   document.body.classList.toggle("compact", state.settings.density === "compact");
   document.body.classList.toggle("no-detail-motion", state.settings.detail_motion === false);
 }
@@ -523,9 +531,8 @@ function sideSection(id, title, body) {
   return `<button type="button" class="section-head" data-action="toggle-section" data-section="${id}" aria-expanded="${closed ? "false" : "true"}"><span>${title}</span><i class="chevron${closed ? " closed" : ""}"></i></button>${closed ? "" : body}`;
 }
 
-function sidebarHtml() {
-  const data = board();
-  const archived = data?.archived.length || 0;
+function sidePageInner(data) {
+  const archived = data?.archived?.length || 0;
   const pages = [
     ["overview", "Overview", "overview"],
     ["board", "Board", "board"],
@@ -536,24 +543,22 @@ function sidebarHtml() {
   const rows = pages.map(([id, label, mark]) =>
     `<button class="nav-row${state.page === id ? " active" : ""}" data-action="page" data-page="${id}" title="${esc(label)}">${icon(mark)}<span>${esc(label)}</span></button>`
   ).join("");
-  const dots = (state.snap?.projects || []).map((item, index) =>
-    `<button class="project-dot${item.id === state.projectId ? " active" : ""}" data-action="project" data-id="${esc(item.id)}" title="${esc(item.name)}">${workspaceMark(item, index)}</button>`
-  ).join("");
-  const labels = (data?.labels || []).map((item) => {
+  if (!data) return rows;
+  const labels = (data.labels || []).map((item) => {
     const color = COLORS[item.color] || item.color || COLORS.blue;
     return `<button class="label-nav" data-action="page" data-page="labels" title="${esc(item.name)}"><i class="dot" style="background:${esc(color)}"></i><span>${esc(item.name)}</span></button>`;
   }).join("");
-  const pins = (data?.pins || []).map((pin) => {
+  const pins = (data.pins || []).map((pin) => {
     if (pin.kind === "module") {
-      const item = data.modules.find((module) => module.id === pin.item_id);
+      const item = (data.modules || []).find((module) => module.id === pin.item_id);
       if (!item) return "";
       return `<button class="label-nav" data-action="page" data-page="modules">${icon("modules")}<span>${esc(item.name)}</span></button>`;
     }
-    const task = data.tasks.find((item) => item.id === pin.item_id);
+    const task = (data.tasks || []).find((item) => item.id === pin.item_id);
     if (!task) return "";
     return `<button class="label-nav" data-action="open-task" data-id="${esc(task.id)}">${icon("pin")}<span>${esc(task.title)}</span></button>`;
   }).join("");
-  const modules = (data?.modules || []).map((item) =>
+  const modules = (data.modules || []).map((item) =>
     `<button class="label-nav" data-action="page" data-page="modules">${icon("module")}<span>${esc(item.name)}</span></button>`
   ).join("");
   const pinnedSection = pins ? sideSection("pinned", "Pinned", `<div class="side-labels">${pins}</div>`) : "";
@@ -561,7 +566,26 @@ function sidebarHtml() {
     labels ? sideSection("labels", "Labels", `<div class="side-labels">${labels}</div>`) : "",
     modules ? sideSection("modules", "Modules", `<div class="side-labels">${modules}</div>`) : "",
   ].join("");
+  return `${rows}${pinnedSection}${laterSections}`;
+}
+
+function leadingProjectId() {
+  const swipe = state.spaceSwipe;
+  if (swipe?.neighborId && Math.abs(swipe.offset) > (swipe.width || 1) * 0.5) return swipe.neighborId;
+  return swipe?.anchorId || state.projectId;
+}
+
+function sidebarHtml() {
+  const swipe = state.spaceSwipe;
+  const dots = (state.snap?.projects || []).map((item, index) =>
+    `<button class="project-dot${item.id === leadingProjectId() ? " active" : ""}" data-action="project" data-id="${esc(item.id)}" title="${esc(item.name)}">${workspaceMark(item, index)}</button>`
+  ).join("");
   const collapsed = state.collapsed;
+  const offset = swipe?.offset || 0;
+  const transition = swipe?.animating ? `transform ${swipe.duration}ms cubic-bezier(0.3, 0.55, 0.25, 1)` : "none";
+  const neighbor = swipe?.neighborId
+    ? `<div class="side-page neighbor" style="left:${swipe.side > 0 ? "100%" : "-100%"}">${sidePageInner(swipe.neighborSnap?.board)}</div>`
+    : "";
   return `
     <div class="side-top">
       <button class="search-pill" data-action="search">Search <span>Ctrl+K</span></button>
@@ -569,10 +593,12 @@ function sidebarHtml() {
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
       </button>
     </div>
-    ${rows}
-    ${pinnedSection}
-    ${laterSections}
-    <div class="spacer"></div>
+    <div class="side-viewport">
+      <div class="side-track" style="transform:translateX(${offset}px);transition:${transition}">
+        <div class="side-page">${sidePageInner(board())}</div>
+        ${neighbor}
+      </div>
+    </div>
     <div class="side-bottom">
       <button class="icon-btn" data-action="settings" title="Settings" aria-label="Settings">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 13.5a7.6 7.6 0 0 0 .1-3l1.8-1.1-2-3.5-2.1.6a7.8 7.8 0 0 0-2.6-1.5L14.2 2h-4.4l-.4 2.5a7.8 7.8 0 0 0-2.6 1.5l-2.1-.6-2 3.5L4.5 10.5a7.6 7.6 0 0 0 .1 3l-1.8 1.1 2 3.5 2.1-.6a7.8 7.8 0 0 0 2.6 1.5l.4 2.5h4.4l.4-2.5a7.8 7.8 0 0 0 2.6-1.5l2.1.6 2-3.5-1.8-1.1Z"/></svg>
@@ -1651,12 +1677,7 @@ document.addEventListener("click", async (event) => {
     localStorage.setItem("openwindow.page", state.page);
     render();
   } else if (action === "project") {
-    if (state.themeEditor?.dirty) flushThemeSave();
-    state.projectId = button.dataset.id;
-    localStorage.setItem("openwindow.project", state.projectId);
-    state.selected = null;
-    state.page = "board";
-    await load();
+    slideToWorkspace(button.dataset.id);
   } else if (action === "layout") {
     state.layout = button.dataset.layout;
     localStorage.setItem("openwindow.layout", state.layout);
@@ -2364,66 +2385,311 @@ function closeOverlay() {
   render();
 }
 
-let workspaceSwipe = 0;
-let sideDrag = null;
 let swallowClick = false;
+let sideDrag = null;
+let wheelGesture = null;
+let swipeGeneration = 0;
 
-function shiftWorkspace(direction) {
-  if (state.dialog || state.search) return;
-  if (Date.now() < workspaceSwipe) return;
+function sidebarWidth() {
+  return $("sidebar")?.clientWidth || 250;
+}
+
+function adjacentWorkspace(step) {
   const projects = state.snap?.projects || [];
-  if (projects.length < 2) return;
-  workspaceSwipe = Date.now() + 450;
-  const sidebar = $("sidebar");
-  if (sidebar) {
-    sidebar.classList.remove("swipe-next", "swipe-prev");
-    void sidebar.offsetWidth;
-    sidebar.classList.add(direction > 0 ? "swipe-next" : "swipe-prev");
-    sidebar.addEventListener("animationend", () => sidebar.classList.remove("swipe-next", "swipe-prev"), { once: true });
+  const id = state.spaceSwipe?.anchorId || state.projectId;
+  const index = projects.findIndex((item) => item.id === id);
+  return projects[index + step] || null;
+}
+
+function resistedDistance(distance, width) {
+  const free = width * 0.45;
+  const capped = Math.min(distance, width);
+  return capped <= free ? capped : free + (capped - free) * 0.4;
+}
+
+function rubberDistance(distance, width) {
+  const limit = width * 0.12;
+  return limit * (1 - 1 / ((distance / limit) * 0.55 + 1));
+}
+
+function projectIsDark(item) {
+  const mode = item?.theme_mode || "auto";
+  if (mode === "dark") return true;
+  if (mode === "light") return false;
+  const appearance = state.settings.appearance;
+  if (appearance === "dark") return true;
+  if (appearance === "light") return false;
+  return window.matchMedia("(prefers-color-scheme: dark)").matches;
+}
+
+function paintSwipeLook() {
+  const swipe = state.spaceSwipe;
+  const projects = state.snap?.projects || [];
+  const from = projects.find((item) => item.id === swipe?.anchorId);
+  const to = projects.find((item) => item.id === swipe?.neighborId);
+  if (!swipe?.neighborId || !from || !to) {
+    document.body.classList.remove("swiping");
+    return;
   }
+  const travel = Math.min(1, Math.abs(swipe.offset) / Math.max(1, swipe.width || sidebarWidth()));
+  const root = document.documentElement;
+  root.style.setProperty("--chrome", themeBackground(from.theme_colors || [], from.theme_intensity ?? 50, projectIsDark(from)));
+  root.style.setProperty("--chrome-next", themeBackground(to.theme_colors || [], to.theme_intensity ?? 50, projectIsDark(to)));
+  root.style.setProperty("--swipe", travel.toFixed(3));
+  const fromGrain = Math.max(0, Math.min(100, from.theme_grain || 0));
+  const toGrain = Math.max(0, Math.min(100, to.theme_grain || 0));
+  root.style.setProperty("--grain", String((fromGrain + (toGrain - fromGrain) * travel) / 100));
+  document.body.classList.add("swiping");
+}
+
+function rememberNeighbor(id) {
+  const swipe = state.spaceSwipe;
+  if (!swipe || swipe.neighborId !== id || swipe.neighborSnap) return;
+  call("snapshot", { projectId: id, taskId: null }).then((snap) => {
+    if (state.spaceSwipe?.neighborId !== id) return;
+    state.spaceSwipe.neighborSnap = snap;
+    const page = document.querySelector(".side-page.neighbor");
+    if (page) page.innerHTML = sidePageInner(snap.board);
+    else render();
+  }).catch((error) => toast(String(error)));
+}
+
+function dragWorkspace(fingers) {
+  if (state.spaceSwipe?.animating) return;
+  const width = sidebarWidth();
+  const side = fingers < 0 ? 1 : -1;
+  const neighbor = fingers === 0 ? null : adjacentWorkspace(side);
+  let created = false;
+  if (!state.spaceSwipe) {
+    state.spaceSwipe = { anchorId: state.projectId, neighborId: null, side, offset: 0, animating: false, duration: 0, width, neighborSnap: null, token: 0 };
+    created = true;
+  }
+  const swipe = state.spaceSwipe;
+  swipe.width = width;
+  if ((neighbor?.id || null) !== swipe.neighborId || swipe.side !== side) {
+    swipe.neighborId = neighbor?.id || null;
+    swipe.side = side;
+    swipe.neighborSnap = null;
+    created = true;
+  }
+  const distance = Math.abs(fingers);
+  swipe.offset = neighbor
+    ? (fingers < 0 ? -resistedDistance(distance, width) : resistedDistance(distance, width))
+    : (fingers < 0 ? -rubberDistance(distance, width) : rubberDistance(distance, width));
+  if (created) render();
+  else {
+    const track = document.querySelector(".side-track");
+    if (track) {
+      track.style.transition = "none";
+      track.style.transform = `translateX(${swipe.offset}px)`;
+    }
+    const page = document.querySelector(".side-page.neighbor");
+    if (page) page.style.left = swipe.side > 0 ? "100%" : "-100%";
+  }
+  if (neighbor) rememberNeighbor(neighbor.id);
+  paintSwipeLook();
+  document.querySelectorAll(".project-dot").forEach((dot) => {
+    dot.classList.toggle("active", dot.dataset.id === leadingProjectId());
+  });
+}
+
+function settleSwipe(targetId) {
+  const swipe = state.spaceSwipe;
+  if (!swipe?.neighborId) {
+    releaseSwipe();
+    return;
+  }
+  const width = sidebarWidth();
+  const fromRest = Math.abs(swipe.offset) < 1;
+  const remaining = 1 - Math.min(1, Math.abs(swipe.offset) / Math.max(1, width));
+  const duration = fromRest ? 420 : Math.round(320 + 250 * remaining);
+  const end = swipe.side > 0 ? -width : width;
+  swipe.animating = true;
+  swipe.duration = duration;
+  swipe.offset = end;
+  swipe.width = width;
+  swipe.token = ++swipeGeneration;
+  const token = swipe.token;
+  paintSwipeLook();
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    landWorkspace(targetId);
+    return;
+  }
+  const track = document.querySelector(".side-track");
+  if (!track) {
+    landWorkspace(targetId);
+    return;
+  }
+  track.style.transition = `transform ${duration}ms cubic-bezier(0.3, 0.55, 0.25, 1)`;
+  track.style.transform = `translateX(${end}px)`;
+  let settled = false;
+  const done = () => {
+    if (settled || state.spaceSwipe?.token !== token) return;
+    settled = true;
+    landWorkspace(targetId);
+  };
+  track.addEventListener("transitionend", (event) => {
+    if (event.target === track && event.propertyName === "transform") done();
+  });
+  setTimeout(done, duration + 60);
+}
+
+function releaseSwipe() {
+  const swipe = state.spaceSwipe;
+  if (!swipe) return;
+  const duration = Math.round(320 + 250 * (Math.abs(swipe.offset) / Math.max(1, swipe.width || sidebarWidth())));
+  swipe.animating = true;
+  swipe.token = ++swipeGeneration;
+  const token = swipe.token;
+  const track = document.querySelector(".side-track");
+  const finish = () => {
+    if (state.spaceSwipe?.token !== token) return;
+    state.spaceSwipe = null;
+    applyTheme();
+    render();
+  };
+  if (!track || Math.abs(swipe.offset) < 1 || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    finish();
+    return;
+  }
+  swipe.offset = 0;
+  track.style.transition = `transform ${duration}ms cubic-bezier(0.3, 0.55, 0.25, 1)`;
+  track.style.transform = "translateX(0px)";
+  paintSwipeLook();
+  let settled = false;
+  const done = () => {
+    if (settled) return;
+    settled = true;
+    finish();
+  };
+  track.addEventListener("transitionend", (event) => {
+    if (event.target === track && event.propertyName === "transform") done();
+  });
+  setTimeout(done, duration + 60);
+}
+
+function finishSwipe(velocity) {
+  const swipe = state.spaceSwipe;
+  if (!swipe || swipe.animating) return;
+  const width = swipe.width || sidebarWidth();
+  const flicked = Math.abs(velocity) > 0.55 && (velocity < 0) === (swipe.offset < 0);
+  const passed = Math.abs(swipe.offset) > width * 0.3;
+  if (swipe.neighborId && (passed || flicked)) settleSwipe(swipe.neighborId);
+  else releaseSwipe();
+}
+
+function slideToWorkspace(id) {
+  if (!id || state.spaceSwipe?.animating || state.dialog || state.search) return;
+  const projects = state.snap?.projects || [];
+  const from = state.spaceSwipe?.anchorId || state.projectId;
+  if (id === from && !state.spaceSwipe) return;
+  const fromIndex = projects.findIndex((item) => item.id === from);
+  const toIndex = projects.findIndex((item) => item.id === id);
+  if (fromIndex < 0 || toIndex < 0 || toIndex === fromIndex) {
+    if (state.spaceSwipe) releaseSwipe();
+    return;
+  }
+  state.spaceSwipe = {
+    anchorId: from,
+    neighborId: id,
+    side: toIndex > fromIndex ? 1 : -1,
+    offset: 0,
+    animating: false,
+    duration: 420,
+    width: sidebarWidth(),
+    neighborSnap: null,
+    token: 0,
+  };
+  render();
+  rememberNeighbor(id);
+  settleSwipe(id);
+}
+
+async function landWorkspace(id) {
+  state.spaceSwipe = null;
   if (state.themeEditor?.dirty) flushThemeSave();
-  const index = Math.max(0, projects.findIndex((item) => item.id === state.projectId));
-  const next = projects[(index + direction + projects.length) % projects.length];
-  state.projectId = next.id;
+  state.themeOpen = false;
+  state.projectId = id;
   localStorage.setItem("openwindow.project", state.projectId);
   state.selected = null;
   state.editingNotes = false;
-  load();
+  state.page = "board";
+  await load();
+}
+
+function swipeBlocked(target) {
+  if (state.dialog || state.search || state.spaceSwipe?.animating) return true;
+  return Boolean(target?.closest?.(".workspace-pill, input, textarea"));
 }
 
 document.addEventListener("wheel", (event) => {
   const sidebar = event.target.closest && event.target.closest("#sidebar");
-  if (!sidebar) return;
-  if (event.target.closest(".workspace-pill")) return;
-  if (state.dialog || state.search) return;
-  if (Math.abs(event.deltaX) < 40 || Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return;
+  if (!sidebar || swipeBlocked(event.target)) return;
+  if (Math.abs(event.deltaX) < 1 || Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return;
   event.preventDefault();
-  shiftWorkspace(event.deltaX > 0 ? 1 : -1);
+  const now = performance.now();
+  if (!wheelGesture) wheelGesture = { fingers: 0, velocity: 0, last: now, timer: 0 };
+  const dt = Math.max(8, now - wheelGesture.last);
+  wheelGesture.velocity = wheelGesture.velocity * 0.5 + ((-event.deltaX) / dt) * 0.5;
+  wheelGesture.fingers -= event.deltaX;
+  wheelGesture.last = now;
+  dragWorkspace(wheelGesture.fingers);
+  clearTimeout(wheelGesture.timer);
+  wheelGesture.timer = setTimeout(() => {
+    const velocity = wheelGesture ? wheelGesture.velocity : 0;
+    wheelGesture = null;
+    finishSwipe(velocity);
+  }, 140);
 }, { passive: false });
 
 document.addEventListener("pointerdown", (event) => {
-  if (event.button !== 0) return;
+  if (event.button !== 0 || wheelGesture) return;
   const sidebar = event.target.closest && event.target.closest("#sidebar");
-  if (!sidebar) return;
-  if (event.target.closest(".workspace-pill, input, textarea")) return;
-  sideDrag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  if (!sidebar || swipeBlocked(event.target)) return;
+  sideDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, lastX: event.clientX, lastT: performance.now(), velocity: 0, locked: false };
+});
+
+document.addEventListener("pointermove", (event) => {
+  if (!sideDrag || sideDrag.id !== event.pointerId || sideDrag.locked === "no") return;
+  const dx = event.clientX - sideDrag.x;
+  const dy = event.clientY - sideDrag.y;
+  if (!sideDrag.locked) {
+    if (Math.abs(dx) + Math.abs(dy) < 8) return;
+    if (Math.abs(dx) <= Math.abs(dy) * 1.5) {
+      sideDrag.locked = "no";
+      return;
+    }
+    sideDrag.locked = true;
+    try { $("sidebar")?.setPointerCapture?.(event.pointerId); } catch { /* a synthetic event has nothing to capture */ }
+  }
+  const now = performance.now();
+  const dt = Math.max(8, now - sideDrag.lastT);
+  sideDrag.velocity = sideDrag.velocity * 0.5 + ((event.clientX - sideDrag.lastX) / dt) * 0.5;
+  sideDrag.lastX = event.clientX;
+  sideDrag.lastT = now;
+  dragWorkspace(dx);
 });
 
 document.addEventListener("pointerup", (event) => {
   if (!sideDrag || sideDrag.id !== event.pointerId) return;
-  const dx = event.clientX - sideDrag.x;
-  const dy = event.clientY - sideDrag.y;
+  const locked = sideDrag.locked === true;
+  const velocity = sideDrag.velocity;
   sideDrag = null;
-  if (Math.abs(dx) < 56 || Math.abs(dx) <= Math.abs(dy)) return;
+  if (!locked) return;
   swallowClick = true;
-  shiftWorkspace(dx < 0 ? 1 : -1);
+  finishSwipe(velocity);
 });
 
 document.addEventListener("pointercancel", () => {
+  if (!sideDrag) return;
   sideDrag = null;
+  releaseSwipe();
 });
 
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => applyTheme());
+
 async function watch() {
+  if (state.spaceSwipe) return;
   try {
     const version = await call("data_version");
     if (version !== state.version) await load();
